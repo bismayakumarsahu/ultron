@@ -6,6 +6,7 @@ import {
   resolvePendingAction,
   writeAuditLog,
 } from "@/lib/memory/repository";
+import { queueCommandByPendingAction } from "@/lib/devices/repository";
 import { executeApprovedPendingAction } from "@/lib/tools/executor";
 
 const ConfirmSchema = z.object({
@@ -32,11 +33,30 @@ export async function POST(req: Request) {
     }
 
     if (parsed.data.decision === "reject") {
+      if (action.action_type === "device_command") {
+        await queueCommandByPendingAction(auth.ownerId, action.id, false);
+      }
       const updated = await resolvePendingAction(auth.ownerId, action.id, "rejected", {
         message: "Cancelled by owner.",
       });
       await writeAuditLog(auth.ownerId, action.action_type, "rejected", `Rejected: ${action.summary}`);
       return NextResponse.json({ ok: true, status: "rejected", action: updated });
+    }
+
+    if (action.action_type === "device_command") {
+      const cmd = await queueCommandByPendingAction(auth.ownerId, action.id, true);
+      const updated = await resolvePendingAction(auth.ownerId, action.id, "approved", {
+        message: cmd
+          ? `Approved and queued for execution on target device.`
+          : "Approved (device command not found).",
+      });
+      await writeAuditLog(auth.ownerId, action.action_type, "approved", `Approved: ${action.summary}`);
+      return NextResponse.json({
+        ok: true,
+        status: "approved",
+        action: updated,
+        result: { message: "Command approved and dispatched to device queue." },
+      });
     }
 
     const outcome = await executeApprovedPendingAction(

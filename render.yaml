@@ -1,0 +1,78 @@
+# ==============================================================================
+# ULTRON — Render Blueprint (Web Service)
+# Hosting Next.js frontend + API routes together on Render with Supabase DB.
+# Secrets are marked `sync: false` so you enter them safely in Render Dashboard.
+# NEVER commit real API keys to Git.
+# ==============================================================================
+
+services:
+  - type: web
+    name: ultron-ai-assistant
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ULTRON_STORAGE_MODE
+        value: supabase
+      - key: ENABLE_LOCAL_LAPTOP_BRIDGE
+        value: "false"
+      - key: ULTRON_DESKTOP_ENABLED
+        value: "false"
+
+      # Required Core Security & Owner Auth
+      - key: ULTRON_OWNER_NAME
+        value: Bismaya
+      - key: ULTRON_OWNER_PASSWORD
+        sync: false
+      - key: ULTRON_SESSION_SECRET
+        sync: false
+      - key: ULTRON_ENCRYPTION_KEY
+        sync: false
+      - key: NEXT_PUBLIC_APP_URL
+        sync: false
+
+      # Primary AI Brain (Google Gemini)
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_FALLBACK_MODEL
+        value: gemini-flash-lite-latest
+
+      # Persistent Database (Supabase PostgreSQL — required on Render)
+      - key: NEXT_PUBLIC_SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+
+      # Optional Realistic Voice (ElevenLabs)
+      - key: ELEVENLABS_API_KEY
+        sync: false
+      - key: ELEVENLABS_DEFAULT_VOICE_ID
+        value: gPPH6SLdL8XSX6GNJ40G
+      - key: ELEVENLABS_MODEL_ID
+        value: eleven_multilingual_v2
+
+      # Optional Google Workspace OAuth 2.0 (Calendar, Gmail, Meet, YouTube)
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      - key: YOUTUBE_API_KEY
+        sync: false
+
+      # Optional Extras
+      - key: ALPHA_VANTAGE_API_KEY
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: ULTRON_CALL_WEBHOOK_SECRET
+        sync: false

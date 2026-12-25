@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { checkMemoryForSecrets } from "../src/lib/memory/sanitizer.ts";
 import { retrieveRelevantMemories } from "../src/lib/memory/retriever.ts";
 import { parseWakePhrase } from "../src/lib/voice/speech-recognition.ts";
+import { evaluateCommandPermission } from "../src/lib/devices/permissions.ts";
 import type { MemoryItem } from "../src/lib/db/types.ts";
 
 console.log("Running ULTRON core unit tests...");
@@ -71,5 +72,20 @@ assert.equal(wp2.detected, false);
 const wp3 = parseWakePhrase("हे अल्ट्रॉन आज की न्यूज़ बताओ");
 assert.equal(wp3.detected, true);
 console.log("✓ Wake phrase parser (EN/HI) passed");
+
+// 5. Phase 10 security permission matrix (Levels 1–4, fail-closed)
+assert.equal(evaluateCommandPermission("system_status").level, 1);
+assert.equal(evaluateCommandPermission("system_status").requiresConfirmation, false);
+assert.equal(evaluateCommandPermission("open_app").level, 2);
+assert.equal(evaluateCommandPermission("lock_screen").allowed, true);
+assert.equal(evaluateCommandPermission("restart_device").level, 3);
+assert.equal(evaluateCommandPermission("restart_device").requiresConfirmation, true);
+assert.equal(evaluateCommandPermission("delete_file").level, 3);
+assert.equal(evaluateCommandPermission("run_arbitrary_shell").allowed, false);
+assert.equal(evaluateCommandPermission("run_arbitrary_shell").level, 4);
+assert.equal(evaluateCommandPermission("hidden_camera_capture").allowed, false);
+assert.equal(evaluateCommandPermission("extract_credentials").allowed, false);
+assert.equal(evaluateCommandPermission("some_unknown_action").allowed, false);
+console.log("✓ Phase 10 permission matrix (L1–L4 fail-closed) passed");
 
 console.log("\nAll ULTRON core unit tests PASSED.");

@@ -205,3 +205,129 @@ export interface DesktopPermissionRule {
   policy: DesktopPermissionPolicy;
   lockedToAsk: boolean;
 }
+
+/* --------------------- PHASE 10: UNIVERSAL INTEGRATION TYPES -------------------- */
+
+export type DevicePlatform = "android" | "windows" | "web";
+export type DeviceStatus = "online" | "offline" | "revoked";
+export type PermissionLevel = 1 | 2 | 3 | 4;
+
+export type CommandStatus =
+  | "queued"
+  | "confirmation_required"
+  | "dispatched"
+  | "executing"
+  | "completed"
+  | "failed"
+  | "rejected"
+  | "blocked"
+  | "expired";
+
+export interface DeviceTelemetry {
+  battery_percent?: number | null;
+  charging?: boolean | null;
+  network_type?: string | null;
+  cpu_percent?: number | null;
+  memory_percent?: number | null;
+  memory_used_gb?: number | null;
+  memory_total_gb?: number | null;
+  disk_free_gb?: number | null;
+  disk_total_gb?: number | null;
+  wifi_ssid?: string | null;
+  bluetooth_enabled?: boolean | null;
+  os_version?: string | null;
+  app_version?: string | null;
+  hostname?: string | null;
+  uptime_minutes?: number | null;
+}
+
+export interface DeviceRecord {
+  id: string;
+  owner_id: string;
+  name: string;
+  platform: DevicePlatform;
+  model: string | null;
+  capabilities: string[];
+  status: DeviceStatus;
+  token_version: number;
+  last_seen_at: string;
+  telemetry: DeviceTelemetry | null;
+  paired_at: string;
+  revoked_at: string | null;
+  updated_at: string;
+}
+
+export interface DevicePairingCode {
+  id: string;
+  owner_id: string;
+  code: string;
+  device_name: string | null;
+  platform: DevicePlatform;
+  expires_at: string;
+  used_at: string | null;
+  used_by_device_id: string | null;
+  created_at: string;
+}
+
+export interface DeviceCommand {
+  id: string;
+  owner_id: string;
+  source_device_id: string | null;
+  target_device_id: string;
+  action_type: string;
+  permission_level: PermissionLevel;
+  summary: string;
+  payload: Record<string, unknown>;
+  idempotency_key: string;
+  status: CommandStatus;
+  pending_action_id: string | null;
+  result: Record<string, unknown> | null;
+  error: string | null;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+  completed_at: string | null;
+}
+
+export interface DeviceNotification {
+  id: string;
+  owner_id: string;
+  source_device_id: string | null;
+  app_name: string | null;
+  title: string;
+  body: string;
+  priority: "low" | "normal" | "high" | "urgent";
+  read: boolean;
+  metadata: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface CallEvent {
+  id: string;
+  owner_id: string;
+  device_id: string | null;
+  caller_number: string;
+  caller_name: string | null;
+  call_type: "missed" | "screened" | "voicemail" | "rejected";
+  greeting_played: boolean;
+  voicemail_transcript: string | null;
+  voicemail_audio_url: string | null;
+  source: "call_screening" | "carrier_voicemail" | "cloud_webhook" | "manual";
+  consent_verified: boolean;
+  created_at: string;
+}
+
+export interface FileTransferRecord {
+  id: string;
+  owner_id: string;
+  source_device_id: string | null;
+  target_device_id: string | null;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  direction: "android_to_windows" | "windows_to_android" | "cloud_upload";
+  status: "pending" | "ready" | "downloaded" | "expired" | "failed";
+  storage_path: string | null;
+  expires_at: string;
+  created_at: string;
+}

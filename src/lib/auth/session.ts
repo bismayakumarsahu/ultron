@@ -34,6 +34,57 @@ export async function createSessionToken(ownerId = DEFAULT_OWNER_ID): Promise<st
     .sign(getJwtSecret());
 }
 
+export async function createDeviceToken(params: {
+  ownerId: string;
+  deviceId: string;
+  platform: "android" | "windows" | "web";
+  tokenVersion: number;
+  expiresIn?: string;
+}): Promise<string> {
+  return new SignJWT({
+    sub: params.ownerId,
+    role: "device",
+    device_id: params.deviceId,
+    platform: params.platform,
+    tv: params.tokenVersion,
+  })
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuedAt()
+    .setExpirationTime(params.expiresIn ?? "24h")
+    .sign(getJwtSecret());
+}
+
+export async function verifyDeviceToken(token: string): Promise<{
+  ownerId: string;
+  deviceId: string;
+  platform: "android" | "windows" | "web";
+  tokenVersion: number;
+} | null> {
+  try {
+    const { payload } = await jwtVerify(token, getJwtSecret());
+    if (
+      typeof payload.sub !== "string" ||
+      payload.role !== "device" ||
+      typeof payload.device_id !== "string" ||
+      typeof payload.tv !== "number"
+    ) {
+      return null;
+    }
+    const platform =
+      payload.platform === "android" || payload.platform === "windows" || payload.platform === "web"
+        ? payload.platform
+        : "android";
+    return {
+      ownerId: payload.sub,
+      deviceId: payload.device_id,
+      platform,
+      tokenVersion: payload.tv,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function verifySessionToken(token: string): Promise<{ ownerId: string } | null> {
   try {
     const { payload } = await jwtVerify(token, getJwtSecret());

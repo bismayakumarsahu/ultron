@@ -16,6 +16,7 @@ export const serverEnv = {
   get appUrl() {
     return (
       process.env.NEXT_PUBLIC_APP_URL?.trim() ||
+      process.env.RENDER_EXTERNAL_URL?.trim() ||
       (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000")
     );
   },

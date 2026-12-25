@@ -2,8 +2,14 @@ import fs from "fs";
 import path from "path";
 import type {
   AuditLog,
+  CallEvent,
   ChatMessage,
   Conversation,
+  DeviceCommand,
+  DeviceNotification,
+  DevicePairingCode,
+  DeviceRecord,
+  FileTransferRecord,
   MeetingNote,
   MemoryItem,
   OAuthTokenRecord,
@@ -23,6 +29,12 @@ export interface LocalDatabase {
   audit_logs: AuditLog[];
   oauth_tokens: OAuthTokenRecord[];
   meeting_notes: MeetingNote[];
+  devices: DeviceRecord[];
+  device_pairing_codes: DevicePairingCode[];
+  device_commands: DeviceCommand[];
+  device_notifications: DeviceNotification[];
+  call_events: CallEvent[];
+  file_transfers: FileTransferRecord[];
 }
 
 function getStorePath(): string {
@@ -58,6 +70,12 @@ function createEmptyDb(): LocalDatabase {
     audit_logs: [],
     oauth_tokens: [],
     meeting_notes: [],
+    devices: [],
+    device_pairing_codes: [],
+    device_commands: [],
+    device_notifications: [],
+    call_events: [],
+    file_transfers: [],
   };
 }
 
@@ -83,6 +101,12 @@ export function readLocalDb(): LocalDatabase {
       audit_logs: parsed.audit_logs ?? [],
       oauth_tokens: parsed.oauth_tokens ?? [],
       meeting_notes: parsed.meeting_notes ?? [],
+      devices: parsed.devices ?? [],
+      device_pairing_codes: parsed.device_pairing_codes ?? [],
+      device_commands: parsed.device_commands ?? [],
+      device_notifications: parsed.device_notifications ?? [],
+      call_events: parsed.call_events ?? [],
+      file_transfers: parsed.file_transfers ?? [],
     };
   } catch {
     if (!inMemoryFallback) {

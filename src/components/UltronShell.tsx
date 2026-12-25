@@ -17,6 +17,9 @@ import {
   LogOut,
   Menu,
   X,
+  Laptop,
+  PhoneMissed,
+  ShieldCheck,
 } from "lucide-react";
 import { UltronCore } from "@/components/UltronCore";
 import { ConfirmationDrawer } from "@/components/ConfirmationDrawer";
@@ -31,6 +34,9 @@ import { MeetingView } from "@/components/views/MeetingView";
 import { StocksView } from "@/components/views/StocksView";
 import { MemoryView } from "@/components/views/MemoryView";
 import { SettingsView } from "@/components/views/SettingsView";
+import { DevicesView } from "@/components/views/DevicesView";
+import { CallsView } from "@/components/views/CallsView";
+import { SecurityView } from "@/components/views/SecurityView";
 import {
   createSpeechRecognition,
   isSpeechRecognitionSupported,
@@ -59,6 +65,9 @@ const NAV_ITEMS = [
   { id: "meet", label: "Meeting Assistant", icon: Video },
   { id: "stocks", label: "Stock Research", icon: TrendingUp },
   { id: "memory", label: "Long-Term Memory", icon: Database },
+  { id: "devices", label: "Device Manager", icon: Laptop },
+  { id: "calls", label: "Phone Assistant", icon: PhoneMissed },
+  { id: "security", label: "Security & Policy", icon: ShieldCheck },
   { id: "settings", label: "System Settings", icon: Settings },
 ];
 
@@ -830,6 +839,12 @@ export function UltronShell() {
           {activeTab === "stocks" && <StocksView />}
 
           {activeTab === "memory" && <MemoryView />}
+
+          {activeTab === "devices" && <DevicesView onPendingChange={refreshPending} />}
+
+          {activeTab === "calls" && <CallsView />}
+
+          {activeTab === "security" && <SecurityView />}
 
           {activeTab === "settings" && (
             <SettingsView
