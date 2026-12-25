@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js
+.next/
+out/
+build/
+next-env.d.ts
+
+# Environment & Secrets (NEVER commit these)
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Local dev persistence (contains personal memories/tasks)
+data/
+*.db
+*.sqlite
+
+# Logs & misc
+npm-debug.log*
+yarn-debug.log*
+.DS_Store
+*.pem
+.vercel
+tsconfig.tsbuildinfo
+
+# Phase 9 Desktop Build & Private Models
+src-tauri/target/
+src-tauri/resources/
+src-tauri/models/*.ppn
+src-tauri/gen/

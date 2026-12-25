@@ -1,0 +1,19 @@
+{
+  "name": "ULTRON — Personal AI Assistant",
+  "short_name": "ULTRON",
+  "description": "Voice-first futuristic personal AI operating system powered by Gemini, ElevenLabs, and Google Workspace.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#030712",
+  "theme_color": "#06101f",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icons/ultron-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "categories": ["productivity", "utilities"]
+}
