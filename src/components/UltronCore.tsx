@@ -1,10 +1,12 @@
 "use client";
 
 import type { CoreState } from "@/lib/db/types";
+import { MOOD_PALETTES, type UltronMood } from "@/lib/utils/mood";
 import { cn } from "@/lib/utils/cn";
 
 interface UltronCoreProps {
   state: CoreState;
+  mood?: UltronMood;
   audioLevel?: number; // 0..1
   size?: "sm" | "md" | "lg";
   onClick?: () => void;
@@ -16,9 +18,9 @@ const STATE_CONFIG: Record<
   { color: string; glow: string; ring: string; status: string; speedClass: string }
 > = {
   idle: {
-    color: "#f97316",
-    glow: "rgba(249,115,22,0.34)",
-    ring: "rgba(56,189,248,0.6)",
+    color: "#ef4444",
+    glow: "rgba(239,68,68,0.52)",
+    ring: "rgba(248,113,113,0.82)",
     status: "STANDBY",
     speedClass: "animate-spin-slow",
   },
@@ -30,23 +32,23 @@ const STATE_CONFIG: Record<
     speedClass: "animate-spin-fast",
   },
   thinking: {
-    color: "#fb923c",
-    glow: "rgba(251,146,60,0.7)",
+    color: "#f97316",
+    glow: "rgba(249,115,22,0.7)",
     ring: "rgba(251,146,60,0.95)",
     status: "PROCESSING",
     speedClass: "animate-spin-fast",
   },
   speaking: {
-    color: "#f97316",
-    glow: "rgba(249,115,22,0.85)",
-    ring: "rgba(253,186,116,0.95)",
+    color: "#dc2626",
+    glow: "rgba(220,38,38,0.85)",
+    ring: "rgba(252,165,165,0.95)",
     status: "SPEAKING",
     speedClass: "animate-spin-slow",
   },
   error: {
-    color: "#ef4444",
-    glow: "rgba(239,68,68,0.6)",
-    ring: "rgba(248,113,113,0.9)",
+    color: "#ff2d2d",
+    glow: "rgba(255,45,45,0.72)",
+    ring: "rgba(255,92,92,0.95)",
     status: "ALERT",
     speedClass: "animate-spin-slow",
   },
@@ -54,12 +56,23 @@ const STATE_CONFIG: Record<
 
 export function UltronCore({
   state,
+  mood,
   audioLevel = 0,
   size = "md",
   onClick,
   label,
 }: UltronCoreProps) {
-  const cfg = STATE_CONFIG[state];
+  const baseCfg = STATE_CONFIG[state];
+  const moodPalette = mood ? MOOD_PALETTES[mood] : null;
+  const cfg = moodPalette
+    ? {
+        ...baseCfg,
+        color: moodPalette.primary,
+        glow: moodPalette.glow,
+        ring: moodPalette.ring,
+        status: state === "idle" ? moodPalette.label : baseCfg.status,
+      }
+    : baseCfg;
   const dims =
     size === "sm"
       ? "h-24 w-24"
@@ -110,7 +123,7 @@ export function UltronCore({
             cy="120"
             r="96"
             fill="none"
-            stroke="#f97316"
+            stroke={cfg.color}
             strokeWidth="3"
             strokeDasharray="58 26 12 26"
             opacity="0.9"
@@ -124,7 +137,7 @@ export function UltronCore({
             cy="120"
             r="78"
             fill="none"
-            stroke="#38bdf8"
+            stroke={cfg.ring}
             strokeWidth="1.6"
             strokeDasharray="8 8"
             opacity="0.75"

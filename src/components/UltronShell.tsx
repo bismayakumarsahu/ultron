@@ -44,6 +44,7 @@ import {
   type SpeechRecognitionLike,
 } from "@/lib/voice/speech-recognition";
 import { ultronAudio } from "@/lib/voice/audio-player";
+import { detectMoodFromText, MOOD_PALETTES, type UltronMood } from "@/lib/utils/mood";
 import type {
   AssistantLanguage,
   ChatMessage,
@@ -82,6 +83,7 @@ export function UltronShell() {
   const [storageMode, setStorageMode] = useState("local");
 
   const [coreState, setCoreState] = useState<CoreState>("idle");
+  const [textMood, setTextMood] = useState<UltronMood>("default");
   const [audioLevel, setAudioLevel] = useState(0);
   const [listening, setListening] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -215,6 +217,7 @@ export function UltronShell() {
       setMessages((prev) => [...prev, tempUserMsg]);
       setSending(true);
       setCoreState("thinking");
+      setTextMood(detectMoodFromText(text));
 
       try {
         const res = await fetch("/api/chat", {
@@ -232,6 +235,7 @@ export function UltronShell() {
 
         setActiveConversationId(data.conversationId);
         setLastReply(data.reply);
+        setTextMood(detectMoodFromText(data.reply));
 
         const aiMsg: ChatMessage = {
           id: `ai-${Date.now()}`,
@@ -610,6 +614,23 @@ export function UltronShell() {
     router.push("/login");
   }
 
+  const activeMood: UltronMood =
+    coreState === "listening"
+      ? "listening"
+      : coreState === "thinking"
+        ? "thinking"
+        : coreState === "speaking"
+          ? "speaking"
+          : coreState === "error"
+            ? "alert"
+            : textMood;
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.setAttribute("data-mood", activeMood);
+    }
+  }, [activeMood]);
+
   const activeTitle = NAV_ITEMS.find((n) => n.id === activeTab)?.label || "Command Center";
 
   return (
@@ -617,7 +638,7 @@ export function UltronShell() {
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex flex-col w-64 shrink-0 border-r border-sky-400/15 bg-[#040914]/90 backdrop-blur-xl p-4">
         <div className="flex items-center gap-3 px-2 py-2 mb-5">
-          <UltronCore state={coreState} size="sm" audioLevel={audioLevel} />
+          <UltronCore state={coreState} mood={activeMood} size="sm" audioLevel={audioLevel} />
           <div>
             <div className="font-bold tracking-[0.22em] text-white text-lg leading-none">ULTRON</div>
             <div className="text-[10px] font-mono text-sky-300 mt-1">PERSONAL AI OS</div>
@@ -713,6 +734,20 @@ export function UltronShell() {
           </div>
 
           <div className="flex items-center gap-2">
+            <span
+              className="hidden sm:inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-mono uppercase tracking-wider"
+              style={{
+                borderColor: MOOD_PALETTES[activeMood].ring,
+                color: MOOD_PALETTES[activeMood].bright,
+                boxShadow: `0 0 12px ${MOOD_PALETTES[activeMood].glow}`,
+              }}
+            >
+              <span
+                className="h-1.5 w-1.5 rounded-full animate-pulse"
+                style={{ backgroundColor: MOOD_PALETTES[activeMood].primary }}
+              />
+              {MOOD_PALETTES[activeMood].label}
+            </span>
             {pendingActions.length > 0 && (
               <span className="rounded-full bg-orange-500/20 border border-orange-400/50 px-2.5 py-1 text-[11px] font-mono text-orange-300">
                 {pendingActions.length} Pending

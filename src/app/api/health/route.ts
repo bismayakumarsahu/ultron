@@ -4,6 +4,8 @@ import { getConnectedGoogleEmail } from "@/lib/integrations/google-oauth";
 import { DEFAULT_OWNER_ID } from "@/lib/auth/session";
 import { buildIntegrationStatuses } from "@/lib/utils/env";
 
+export const dynamic = "force-dynamic";
+
 export async function GET() {
   const googleEmail = await getConnectedGoogleEmail(DEFAULT_OWNER_ID);
   const integrations = buildIntegrationStatuses(googleEmail);

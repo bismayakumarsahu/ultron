@@ -21,9 +21,11 @@ Deploy the ULTRON Next.js frontend and backend API routes together as a single *
 3. Click **New + → Web Service** (or **Blueprint** to auto-import `render.yaml`).
 4. Connect your private GitHub repository and verify:
    - **Runtime:** Node
-   - **Build Command:** `npm ci && npm run build`
+   - **Build Command:** `npm ci --include=dev && npm run build`
    - **Start Command:** `npm start`
    - **Health Check Path:** `/api/health`
+
+> **Important:** Do **NOT** set `NODE_ENV=production` in Render env vars (Next.js sets it automatically for `next build` and `next start`). If `NODE_ENV=production` is set during build without `--include=dev`, `npm ci` skips TypeScript and Tailwind v4 and the build fails. Also paste values **without** surrounding quotes (`"..."`).
 
 ---
 
