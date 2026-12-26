@@ -139,6 +139,21 @@ private fun UltronApp(
         if (clean.isEmpty()) return
         voiceFeedback = ""
         messages.add("user" to clean)
+
+        // Handle direct phone app-launch / URL / dialer commands locally on Android
+        // (avoids unnecessary cloud "Google account not connected" or "laptop bridge off" errors)
+        val localResult = tryHandleLocalPhoneCommand(context, clean)
+        if (localResult != null) {
+            lastReply = localResult
+            messages.add("assistant" to localResult)
+            if (speakReply) {
+                speakOut(localResult)
+            } else {
+                coreState = CoreState.IDLE
+            }
+            return
+        }
+
         coreState = CoreState.THINKING
 
         scope.launch {
@@ -1090,4 +1105,111 @@ private fun UltronInfoCard(title: String, content: @Composable ColumnScope.() ->
         Text(title, color = UltronOrange, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
         content()
     }
+}
+
+private fun tryHandleLocalPhoneCommand(context: android.content.Context, raw: String): String? {
+    val text = raw.trim().lowercase()
+
+    fun launchPackageOrUrl(pkg: String, fallbackUrl: String?, label: String): String {
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)
+        if (launchIntent != null) {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(launchIntent)
+            return "Opening $label."
+        }
+        if (fallbackUrl != null) {
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallbackUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(webIntent)
+            return "Opening $label in browser."
+        }
+        return "$label is not installed on this phone."
+    }
+
+    // "search youtube for ..."
+    val ytSearch = Regex("^(?:search|play)\\s+(?:on\\s+)?youtube\\s+(?:for\\s+)?(.+)$").find(text)
+    if (ytSearch != null) {
+        val query = ytSearch.groupValues[1].trim()
+        val encoded = Uri.encode(query)
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$encoded")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        return "Searching YouTube for $query."
+    }
+
+    // "open/launch/start <target>"
+    val openMatch = Regex("^(?:please\\s+)?(?:open|launch|start)\\s+(.+?)(?:\\s+(?:app|on\\s+(?:my\\s+)?phone))?$").find(text)
+    if (openMatch != null) {
+        val target = openMatch.groupValues[1].trim().replace(Regex("[.!?]+$"), "")
+        return when {
+            target == "youtube music" || target == "yt music" ->
+                launchPackageOrUrl("com.google.android.apps.youtube.music", "https://music.youtube.com", "YouTube Music")
+            target.contains("youtube") || target == "yt" ->
+                launchPackageOrUrl("com.google.android.youtube", "https://www.youtube.com", "YouTube")
+            target.contains("chrome") || target == "browser" ->
+                launchPackageOrUrl("com.android.chrome", "https://www.google.com", "Chrome")
+            target.contains("whatsapp") ->
+                launchPackageOrUrl("com.whatsapp", null, "WhatsApp")
+            target.contains("instagram") || target == "insta" ->
+                launchPackageOrUrl("com.instagram.android", "https://www.instagram.com", "Instagram")
+            target.contains("spotify") ->
+                launchPackageOrUrl("com.spotify.music", "https://open.spotify.com", "Spotify")
+            target.contains("gmail") || target == "mail" || target == "email" ->
+                launchPackageOrUrl("com.google.android.gm", "https://mail.google.com", "Gmail")
+            target.contains("maps") ->
+                launchPackageOrUrl("com.google.android.apps.maps", "https://maps.google.com", "Google Maps")
+            target.contains("settings") -> {
+                context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                "Opening Settings."
+            }
+            target.contains("camera") -> {
+                context.startActivity(
+                    Intent(android.provider.MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                "Opening Camera."
+            }
+            target.contains("dialer") || target == "phone" -> {
+                context.startActivity(Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                "Opening Phone dialer."
+            }
+            target.contains("calculator") || target == "calc" -> {
+                val intent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_APP_CALCULATOR)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    context.startActivity(intent)
+                    "Opening Calculator."
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            target.startsWith("http://") || target.startsWith("https://") -> {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                "Opening website."
+            }
+            target.contains(".") && !target.contains(" ") -> {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https://$target")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                "Opening $target."
+            }
+            else -> null
+        }
+    }
+
+    // "call <digits>"
+    val callMatch = Regex("^(?:please\\s+)?call\\s+([+0-9\\s-]{5,})$").find(text)
+    if (callMatch != null) {
+        val number = callMatch.groupValues[1].replace(Regex("\\s+"), "")
+        context.startActivity(
+            Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        return "Opening dialer for $number."
+    }
+
+    return null
 }
