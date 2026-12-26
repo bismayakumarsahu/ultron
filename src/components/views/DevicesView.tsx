@@ -177,12 +177,68 @@ export function DevicesView({ onPendingChange }: Props) {
                 <div>Expires: {new Date(pairing.expires_at).toLocaleTimeString()}</div>
               </div>
             </div>
-            {pairing.platform === "windows" && (
-              <div className="rounded-lg bg-black/70 border border-sky-400/20 p-2.5 text-[11px] font-mono text-sky-200 break-all">
-                <div className="text-slate-400 mb-1">Run this in PowerShell inside d:\ultron:</div>
-                <code>
-                  node scripts/windows-agent.mjs --pair {pairing.code} --url {typeof window !== "undefined" ? window.location.origin : "http://localhost:3000"} --name &quot;{pairName.trim() || "ASUS TUF A15"}&quot;
-                </code>
+            {pairing.platform === "windows" ? (
+              <div className="rounded-lg bg-black/70 border border-sky-400/20 p-3 text-[11px] font-mono text-sky-200 space-y-2.5">
+                <div className="text-slate-400">
+                  Windows Laptop Commands (run in PowerShell inside <span className="text-slate-200">d:\ultron</span>):
+                </div>
+                <div className="space-y-1">
+                  <div className="text-[10px] text-orange-300 uppercase">1. Pair Once</div>
+                  <div className="flex items-start justify-between gap-2 rounded-md bg-black/60 border border-white/10 p-2">
+                    <code className="break-all">
+                      node scripts/windows-agent.mjs --pair {pairing.code} --url {typeof window !== "undefined" ? window.location.origin : "https://ultron-nzzq.onrender.com"} --name &quot;{pairName.trim() || "My Windows PC"}&quot;
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const url = typeof window !== "undefined" ? window.location.origin : "https://ultron-nzzq.onrender.com";
+                        navigator.clipboard?.writeText(
+                          `node scripts/windows-agent.mjs --pair ${pairing.code} --url ${url} --name "${pairName.trim() || "My Windows PC"}"`
+                        );
+                        setMessage("Copied pair command to clipboard.");
+                      }}
+                      className="shrink-0 rounded border border-sky-400/30 px-2 py-0.5 text-[10px] text-sky-300 hover:bg-sky-500/20"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <div className="text-[10px] text-orange-300 uppercase">2. Start Agent</div>
+                  <div className="flex items-center justify-between gap-2 rounded-md bg-black/60 border border-white/10 p-2">
+                    <code className="break-all">node scripts/windows-agent.mjs</code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText("node scripts/windows-agent.mjs");
+                        setMessage("Copied start command to clipboard.");
+                      }}
+                      className="shrink-0 rounded border border-sky-400/30 px-2 py-0.5 text-[10px] text-sky-300 hover:bg-sky-500/20"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-lg bg-black/70 border border-sky-400/20 p-3 text-[11px] font-mono text-sky-200 space-y-1.5">
+                <div className="text-orange-300 uppercase text-[10px]">Android Phone Pairing Steps</div>
+                <ol className="list-decimal list-inside space-y-1 text-slate-300 font-sans">
+                  <li>Open the <strong className="text-white">ULTRON Android app</strong> on your phone.</li>
+                  <li>
+                    Set Server URL to{" "}
+                    <code className="text-sky-300 font-mono">
+                      {typeof window !== "undefined" ? window.location.origin : "https://ultron-nzzq.onrender.com"}
+                    </code>
+                  </li>
+                  <li>
+                    Enter pairing code <strong className="text-white font-mono">{pairing.code}</strong> and tap{" "}
+                    <strong className="text-white">Pair Device</strong>.
+                  </li>
+                </ol>
+                <div className="text-[10px] text-slate-400 pt-1">
+                  No laptop bridge or PowerShell commands are needed for Android phones.
+                </div>
               </div>
             )}
           </div>

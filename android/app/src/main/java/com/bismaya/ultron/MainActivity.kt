@@ -1,20 +1,31 @@
 package com.bismaya.ultron
 
 import android.Manifest
+import android.app.role.RoleManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.PhoneMissed
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -24,15 +35,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.bismaya.ultron.data.*
 import com.bismaya.ultron.ui.*
 import com.bismaya.ultron.voice.UltronForegroundService
+import com.bismaya.ultron.voice.UltronVoiceEngine
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
+    private lateinit var voiceEngine: UltronVoiceEngine
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { /* User explicitly controls mic/notification permissions */ }
@@ -41,6 +58,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val authStore = DeviceAuthStore(applicationContext)
         val apiClient = UltronApiClient(authStore)
+        voiceEngine = UltronVoiceEngine(applicationContext)
 
         permissionLauncher.launch(
             arrayOf(
@@ -51,36 +69,264 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             UltronTheme {
-                UltronApp(authStore = authStore, apiClient = apiClient)
+                UltronApp(
+                    authStore = authStore,
+                    apiClient = apiClient,
+                    voiceEngine = voiceEngine,
+                    onRequestMicPermission = {
+                        permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                    }
+                )
             }
         }
+    }
+
+    override fun onDestroy() {
+        if (::voiceEngine.isInitialized) {
+            voiceEngine.release()
+        }
+        super.onDestroy()
     }
 }
 
 @Composable
-private fun UltronApp(authStore: DeviceAuthStore, apiClient: UltronApiClient) {
+private fun UltronApp(
+    authStore: DeviceAuthStore,
+    apiClient: UltronApiClient,
+    voiceEngine: UltronVoiceEngine,
+    onRequestMicPermission: () -> Unit
+) {
     var paired by remember { mutableStateOf(authStore.isPaired()) }
     var tab by remember { mutableStateOf(0) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var coreState by remember { mutableStateOf(CoreState.IDLE) }
+    var audioLevel by remember { mutableStateOf(0f) }
+    var liveTranscript by remember { mutableStateOf("") }
+    var lastReply by remember { mutableStateOf("") }
+    var voiceFeedback by remember { mutableStateOf("") }
+    var conversationId by remember { mutableStateOf<String?>(null) }
+    val messages = remember { mutableStateListOf<Pair<String, String>>() }
+
+    fun speakOut(text: String) {
+        if (text.isBlank()) {
+            coreState = CoreState.IDLE
+            return
+        }
+        scope.launch {
+            coreState = CoreState.SPEAKING
+            val ttsRes = apiClient.synthesizeSpeech(text)
+            val audioBytes = if (ttsRes.ok) ttsRes.data else null
+            voiceEngine.speak(
+                text = text,
+                elevenLabsAudio = audioBytes,
+                onStart = { coreState = CoreState.SPEAKING },
+                onLevel = { lvl -> audioLevel = lvl },
+                onDone = {
+                    audioLevel = 0f
+                    coreState = CoreState.IDLE
+                },
+                onError = { err ->
+                    voiceFeedback = err
+                }
+            )
+        }
+    }
+
+    fun sendToUltron(prompt: String, speakReply: Boolean = true) {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) return
+        voiceFeedback = ""
+        messages.add("user" to clean)
+        coreState = CoreState.THINKING
+
+        scope.launch {
+            val res = apiClient.sendChat(clean, conversationId)
+            if (res.ok && res.data != null) {
+                conversationId = res.data.first
+                val reply = res.data.second
+                lastReply = reply
+                messages.add("assistant" to reply)
+                if (speakReply) {
+                    speakOut(reply)
+                } else {
+                    coreState = CoreState.IDLE
+                }
+            } else {
+                val errMsg = res.error ?: "Unable to reach ULTRON server."
+                voiceFeedback = errMsg
+                messages.add("assistant" to errMsg)
+                coreState = CoreState.ERROR
+                if (speakReply) {
+                    speakOut(errMsg)
+                } else {
+                    delay(2200)
+                    coreState = CoreState.IDLE
+                }
+            }
+        }
+    }
+
+    fun toggleVoiceCommand() {
+        if (coreState == CoreState.LISTENING) {
+            voiceEngine.stopListening()
+            audioLevel = 0f
+            coreState = CoreState.IDLE
+            return
+        }
+        if (coreState == CoreState.SPEAKING) {
+            voiceEngine.stopSpeaking()
+            audioLevel = 0f
+            coreState = CoreState.IDLE
+            return
+        }
+
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            voiceFeedback = "Please allow Microphone permission to talk to ULTRON."
+            onRequestMicPermission()
+            return
+        }
+
+        voiceFeedback = ""
+        liveTranscript = "Listening..."
+        coreState = CoreState.LISTENING
+
+        voiceEngine.startListening(
+            onPartial = { partial ->
+                liveTranscript = partial
+            },
+            onFinal = { spokenText ->
+                liveTranscript = spokenText
+                sendToUltron(spokenText, speakReply = true)
+            },
+            onError = { err ->
+                audioLevel = 0f
+                voiceFeedback = err
+                coreState = CoreState.IDLE
+            },
+            onRms = { level ->
+                audioLevel = level
+            }
+        )
+    }
 
     if (!paired) {
         PairingScreen(
             authStore = authStore,
             apiClient = apiClient,
-            onPaired = { paired = true }
+            voiceEngine = voiceEngine,
+            onPaired = {
+                paired = true
+                speakOut("Device paired successfully. All systems online, standing by.")
+            }
         )
         return
     }
 
+    // Gentle periodic heartbeat so the phone stays online & pulls queued commands
+    LaunchedEffect(paired) {
+        while (paired) {
+            try {
+                val st = DeviceStatusHelper.readStatus(context)
+                val res = apiClient.sendHeartbeat(st)
+                if (res.ok && res.data != null) {
+                    val cmds = res.data
+                    for (i in 0 until cmds.length()) {
+                        val cmd = cmds.getJSONObject(i)
+                        val cmdId = cmd.getString("id")
+                        val action = cmd.getString("action_type")
+                        val payload = cmd.optJSONObject("payload") ?: JSONObject()
+                        val (ok, msg) = PhoneCommandExecutor.execute(context, action, payload)
+                        apiClient.reportCommandResult(
+                            commandId = cmdId,
+                            status = if (ok) "completed" else "failed",
+                            resultMsg = if (ok) msg else null,
+                            errorMsg = if (ok) null else msg
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+            }
+            delay(30_000L)
+        }
+    }
+
     Scaffold(
         containerColor = UltronBg,
+        topBar = {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(UltronSurface)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    UltronCore(
+                        state = coreState,
+                        audioLevel = audioLevel,
+                        size = 40.dp,
+                        showStatus = false,
+                        onClick = { toggleVoiceCommand() }
+                    )
+                    Column {
+                        Text(
+                            "ULTRON",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            letterSpacing = 3.sp
+                        )
+                        Text(
+                            "CORE: ${coreState.statusLabel}",
+                            color = UltronSky,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { toggleVoiceCommand() },
+                    modifier = Modifier
+                        .background(
+                            if (coreState == CoreState.LISTENING) UltronSky.copy(alpha = 0.25f)
+                            else UltronCard,
+                            RoundedCornerShape(12.dp)
+                        )
+                        .border(
+                            1.dp,
+                            if (coreState == CoreState.LISTENING) UltronSky
+                            else UltronSky.copy(alpha = 0.3f),
+                            RoundedCornerShape(12.dp)
+                        )
+                ) {
+                    Icon(
+                        if (coreState == CoreState.LISTENING) Icons.Default.MicOff
+                        else if (coreState == CoreState.SPEAKING) Icons.Default.Stop
+                        else Icons.Default.Mic,
+                        contentDescription = "Speak",
+                        tint = if (coreState == CoreState.SPEAKING) UltronRed else UltronSky
+                    )
+                }
+            }
+        },
         bottomBar = {
             NavigationBar(containerColor = UltronSurface) {
                 val items = listOf(
                     Triple("Home", Icons.Default.Home, 0),
-                    Triple("Chat", Icons.Default.Chat, 1),
+                    Triple("Chat", Icons.AutoMirrored.Filled.Chat, 1),
                     Triple("Devices", Icons.Default.Devices, 2),
-                    Triple("Calls", Icons.Default.PhoneMissed, 3),
+                    Triple("Calls", Icons.AutoMirrored.Filled.PhoneMissed, 3),
                     Triple("Settings", Icons.Default.Settings, 4)
                 )
                 items.forEach { (label, icon, idx) ->
@@ -101,14 +347,52 @@ private fun UltronApp(authStore: DeviceAuthStore, apiClient: UltronApiClient) {
                 .padding(16.dp)
         ) {
             when (tab) {
-                0 -> HomeScreen(authStore, apiClient)
-                1 -> ChatScreen(apiClient)
+                0 -> HomeScreen(
+                    authStore = authStore,
+                    apiClient = apiClient,
+                    coreState = coreState,
+                    audioLevel = audioLevel,
+                    liveTranscript = liveTranscript,
+                    lastReply = lastReply,
+                    voiceFeedback = voiceFeedback,
+                    onToggleVoice = { toggleVoiceCommand() },
+                    onStopSpeaking = {
+                        voiceEngine.stopSpeaking()
+                        audioLevel = 0f
+                        coreState = CoreState.IDLE
+                    },
+                    onReplayReply = { if (lastReply.isNotBlank()) speakOut(lastReply) },
+                    onTestVoice = {
+                        voiceFeedback = ""
+                        speakOut("Hello Bismaya, ULTRON voice systems are online and working.")
+                    },
+                    onSendPrompt = { text -> sendToUltron(text, speakReply = true) }
+                )
+
+                1 -> ChatScreen(
+                    messages = messages,
+                    coreState = coreState,
+                    onSend = { msg -> sendToUltron(msg, speakReply = true) },
+                    onToggleVoice = { toggleVoiceCommand() },
+                    onSpeakText = { text -> speakOut(text) }
+                )
+
                 2 -> DevicesScreen(apiClient)
                 3 -> CallsScreen(authStore, apiClient)
-                4 -> SettingsScreen(authStore, context, onUnpair = {
-                    authStore.clearPairing()
-                    paired = false
-                })
+                4 -> SettingsScreen(
+                    authStore = authStore,
+                    context = context,
+                    onTestVoice = {
+                        voiceFeedback = ""
+                        speakOut("ULTRON audio check complete. Speaker output is working.")
+                    },
+                    onUnpair = {
+                        voiceEngine.stopSpeaking()
+                        voiceEngine.stopListening()
+                        authStore.clearPairing()
+                        paired = false
+                    }
+                )
             }
         }
     }
@@ -118,6 +402,7 @@ private fun UltronApp(authStore: DeviceAuthStore, apiClient: UltronApiClient) {
 private fun PairingScreen(
     authStore: DeviceAuthStore,
     apiClient: UltronApiClient,
+    voiceEngine: UltronVoiceEngine,
     onPaired: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -126,23 +411,51 @@ private fun PairingScreen(
     var name by remember { mutableStateOf(authStore.deviceName) }
     var status by remember { mutableStateOf("Enter the 6-digit pairing code from ULTRON Web/Desktop.") }
     var busy by remember { mutableStateOf(false) }
+    var hasError by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(UltronBg)
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Text("ULTRON", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = 6.sp)
-        Text("SECURE DEVICE PAIRING", color = UltronSky, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+        UltronCore(
+            state = when {
+                busy -> CoreState.THINKING
+                hasError -> CoreState.ERROR
+                else -> CoreState.IDLE
+            },
+            size = 160.dp,
+            label = "IDENTITY REQUIRED",
+            onClick = {
+                voiceEngine.speak("ULTRON standing by. Enter your six digit pairing code to connect.")
+            }
+        )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "ULTRON",
+            color = Color.White,
+            fontSize = 32.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 6.sp
+        )
+        Text(
+            "SECURE DEVICE PAIRING",
+            color = UltronSky,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp
+        )
         Spacer(Modifier.height(24.dp))
 
         OutlinedTextField(
             value = serverUrl,
             onValueChange = { serverUrl = it },
             label = { Text("ULTRON Cloud / Server URL") },
+            singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(12.dp))
@@ -150,6 +463,7 @@ private fun PairingScreen(
             value = name,
             onValueChange = { name = it },
             label = { Text("Device Name") },
+            singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(12.dp))
@@ -157,6 +471,7 @@ private fun PairingScreen(
             value = code,
             onValueChange = { if (it.length <= 6) code = it.filter(Char::isDigit) },
             label = { Text("6-Digit Pairing Code") },
+            singleLine = true,
             modifier = Modifier.fillMaxWidth()
         )
         Spacer(Modifier.height(16.dp))
@@ -165,43 +480,244 @@ private fun PairingScreen(
             onClick = {
                 scope.launch {
                     busy = true
+                    hasError = false
                     authStore.serverUrl = serverUrl
                     val model = DeviceStatusHelper.readStatus(context).model
                     val res = apiClient.pairDevice(code, name, model)
                     busy = false
-                    if (res.ok) onPaired() else status = res.error ?: "Pairing failed."
+                    if (res.ok) {
+                        onPaired()
+                    } else {
+                        hasError = true
+                        status = res.error ?: "Pairing failed."
+                    }
                 }
             },
             enabled = !busy && code.length == 6,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
         ) {
-            Text(if (busy) "Pairing..." else "Pair Device")
+            Text(if (busy) "Pairing..." else "Pair Device", fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(12.dp))
-        Text(status, color = UltronMuted, fontSize = 12.sp)
+        Text(
+            status,
+            color = if (hasError) UltronRed else UltronMuted,
+            fontSize = 12.sp
+        )
     }
 }
 
 @Composable
-private fun HomeScreen(authStore: DeviceAuthStore, apiClient: UltronApiClient) {
+private fun HomeScreen(
+    authStore: DeviceAuthStore,
+    apiClient: UltronApiClient,
+    coreState: CoreState,
+    audioLevel: Float,
+    liveTranscript: String,
+    lastReply: String,
+    voiceFeedback: String,
+    onToggleVoice: () -> Unit,
+    onStopSpeaking: () -> Unit,
+    onReplayReply: () -> Unit,
+    onTestVoice: () -> Unit,
+    onSendPrompt: (String) -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf(DeviceStatusHelper.readStatus(context)) }
-    var syncText by remember { mutableStateOf("Ready to sync") }
-    var voiceActive by remember { mutableStateOf(false) }
+    var syncText by remember { mutableStateOf("Connected • ${authStore.deviceName}") }
+    var voiceServiceActive by remember { mutableStateOf(false) }
+    var prompt by remember { mutableStateOf("") }
 
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("ULTRON COMMAND", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 20.sp, letterSpacing = 2.sp)
-        Text("Paired as ${authStore.deviceName}", color = UltronSky, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+    val quickCommands = listOf(
+        "What is on my schedule?",
+        "Give me today's news",
+        "Check my tasks",
+        "Say hello"
+    )
 
-        UltronInfoCard("Phone Telemetry") {
-            Text("Battery: ${status.batteryPercent}% ${if (status.charging) "(Charging)" else ""}", color = Color.White)
-            Text("Network: ${status.networkType}", color = UltronMuted, fontSize = 13.sp)
-            Text("Device: ${status.model} (${status.osVersion})", color = UltronMuted, fontSize = 12.sp)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Hero Animated Core Deck
+        UltronInfoCard("ULTRON NEURAL CORE") {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                UltronCore(
+                    state = coreState,
+                    audioLevel = audioLevel,
+                    size = 190.dp,
+                    onClick = onToggleVoice
+                )
+                Spacer(Modifier.height(8.dp))
+                VoiceWaveform(
+                    state = coreState,
+                    audioLevel = audioLevel,
+                    bars = 26,
+                    modifier = Modifier.padding(horizontal = 8.dp)
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = when (coreState) {
+                        CoreState.LISTENING -> "Listening... tap core to stop"
+                        CoreState.THINKING -> "Processing your directive..."
+                        CoreState.SPEAKING -> "Speaking... tap core to interrupt"
+                        else -> "Tap the core to speak with ULTRON"
+                    },
+                    color = UltronMuted,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+        // Voice & Quick Action Buttons
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Button(
+                onClick = onToggleVoice,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (coreState == CoreState.LISTENING) UltronSky else UltronOrange
+                )
+            ) {
+                Icon(
+                    if (coreState == CoreState.LISTENING) Icons.Default.MicOff else Icons.Default.Mic,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (coreState == CoreState.LISTENING) "Stop Mic" else "Speak",
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            if (coreState == CoreState.SPEAKING) {
+                OutlinedButton(onClick = onStopSpeaking, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Mute")
+                }
+            } else if (lastReply.isNotBlank()) {
+                OutlinedButton(onClick = onReplayReply, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Replay")
+                }
+            } else {
+                OutlinedButton(onClick = onTestVoice, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Test Voice")
+                }
+            }
+        }
+
+        // Background voice service toggle
+        OutlinedButton(
+            onClick = {
+                val intent = Intent(context, UltronForegroundService::class.java)
+                if (voiceServiceActive) {
+                    intent.action = UltronForegroundService.ACTION_STOP
+                    context.startService(intent)
+                    voiceServiceActive = false
+                } else {
+                    context.startForegroundService(intent)
+                    voiceServiceActive = true
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                if (voiceServiceActive) "Stop Background Mic Indicator" else "Start Background Mic Indicator",
+                fontSize = 12.sp
+            )
+        }
+
+        // Quick command input
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            OutlinedTextField(
+                value = prompt,
+                onValueChange = { prompt = it },
+                placeholder = { Text("Type a command...") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Button(
+                enabled = prompt.isNotBlank() && coreState != CoreState.THINKING,
+                onClick = {
+                    val p = prompt.trim()
+                    prompt = ""
+                    onSendPrompt(p)
+                }
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", modifier = Modifier.size(18.dp))
+            }
+        }
+
+        // Quick command chips
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            quickCommands.forEach { cmd ->
+                AssistChip(
+                    onClick = { onSendPrompt(cmd) },
+                    label = { Text(cmd, fontSize = 11.sp, color = Color.White) }
+                )
+            }
+        }
+
+        if (voiceFeedback.isNotBlank()) {
+            UltronInfoCard("Status Notice") {
+                Text(voiceFeedback, color = UltronOrange, fontSize = 12.sp)
+            }
+        }
+
+        if (liveTranscript.isNotBlank() || lastReply.isNotBlank()) {
+            UltronInfoCard("Live Interaction") {
+                if (liveTranscript.isNotBlank()) {
+                    Text("You: $liveTranscript", color = UltronSky, fontSize = 12.sp)
+                }
+                if (lastReply.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "ULTRON: $lastReply",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        maxLines = 5,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        UltronInfoCard("Phone Telemetry") {
+            Text(
+                "Battery: ${status.batteryPercent}% ${if (status.charging) "(Charging)" else ""} • ${status.networkType}",
+                color = Color.White,
+                fontSize = 13.sp
+            )
+            Text("${status.model} (${status.osVersion})", color = UltronMuted, fontSize = 12.sp)
+            Spacer(Modifier.height(6.dp))
+            OutlinedButton(
                 onClick = {
                     scope.launch {
                         status = DeviceStatusHelper.readStatus(context)
@@ -221,55 +737,84 @@ private fun HomeScreen(authStore: DeviceAuthStore, apiClient: UltronApiClient) {
                                     errorMsg = if (ok) null else msg
                                 )
                             }
-                            syncText = "Heartbeat synced (${cmds.length()} cmd executed)"
+                            syncText = "Synced (${cmds.length()} cmd executed)"
                         } else {
                             syncText = res.error ?: "Sync failed"
                         }
                     }
                 },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Sync Now")
-            }
-            OutlinedButton(
-                onClick = {
-                    val intent = Intent(context, UltronForegroundService::class.java)
-                    if (voiceActive) {
-                        intent.action = UltronForegroundService.ACTION_STOP
-                        context.startService(intent)
-                        voiceActive = false
-                    } else {
-                        context.startForegroundService(intent)
-                        voiceActive = true
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Text(if (voiceActive) "Stop Mic" else "Start Mic")
+                Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Sync Now ($syncText)", fontSize = 12.sp)
             }
         }
-        Text(syncText, color = UltronMuted, fontSize = 12.sp)
     }
 }
 
 @Composable
-private fun ChatScreen(apiClient: UltronApiClient) {
-    val scope = rememberCoroutineScope()
+private fun ChatScreen(
+    messages: List<Pair<String, String>>,
+    coreState: CoreState,
+    onSend: (String) -> Unit,
+    onToggleVoice: () -> Unit,
+    onSpeakText: (String) -> Unit
+) {
     var input by remember { mutableStateOf("") }
-    var conversationId by remember { mutableStateOf<String?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    val messages = remember { mutableStateListOf<Pair<String, String>>() }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (messages.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        UltronCore(state = coreState, size = 120.dp, onClick = onToggleVoice)
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Ask ULTRON anything or tap the core to speak.",
+                            color = UltronMuted,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
             items(messages) { (role, text) ->
                 UltronInfoCard(if (role == "user") "You" else "ULTRON") {
                     Text(text, color = Color.White, fontSize = 14.sp)
+                    if (role == "assistant") {
+                        Spacer(Modifier.height(4.dp))
+                        TextButton(
+                            onClick = { onSpeakText(text) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Speak", modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Speak", fontSize = 11.sp)
+                        }
+                    }
                 }
             }
         }
         Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(onClick = onToggleVoice) {
+                Icon(
+                    if (coreState == CoreState.LISTENING) Icons.Default.MicOff else Icons.Default.Mic,
+                    contentDescription = "Voice",
+                    tint = if (coreState == CoreState.LISTENING) UltronRed else UltronSky
+                )
+            }
             OutlinedTextField(
                 value = input,
                 onValueChange = { input = it },
@@ -277,22 +822,11 @@ private fun ChatScreen(apiClient: UltronApiClient) {
                 modifier = Modifier.weight(1f)
             )
             Button(
-                enabled = !busy && input.isNotBlank(),
+                enabled = coreState != CoreState.THINKING && input.isNotBlank(),
                 onClick = {
                     val msg = input.trim()
                     input = ""
-                    messages.add("user" to msg)
-                    scope.launch {
-                        busy = true
-                        val res = apiClient.sendChat(msg, conversationId)
-                        busy = false
-                        if (res.ok && res.data != null) {
-                            conversationId = res.data.first
-                            messages.add("assistant" to res.data.second)
-                        } else {
-                            messages.add("assistant" to (res.error ?: "Error"))
-                        }
-                    }
+                    onSend(msg)
                 }
             ) {
                 Text("Send")
@@ -355,24 +889,77 @@ private fun DevicesScreen(apiClient: UltronApiClient) {
 
 @Composable
 private fun CallsScreen(authStore: DeviceAuthStore, apiClient: UltronApiClient) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var consent by remember { mutableStateOf(authStore.callScreeningConsent) }
     var calls by remember { mutableStateOf<List<CallEventInfo>>(emptyList()) }
+    var statusMsg by remember { mutableStateOf("") }
 
-    LaunchedEffect(Unit) {
+    val roleManager = remember { context.getSystemService(RoleManager::class.java) }
+    var isScreeningHeld by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                roleManager?.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) == true
+        )
+    }
+
+    val roleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        isScreeningHeld = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            roleManager?.isRoleHeld(RoleManager.ROLE_CALL_SCREENING) == true
+        statusMsg = if (isScreeningHeld) {
+            "ULTRON is now set as your Call Screening app."
+        } else {
+            "Call Screening role was not granted."
+        }
+    }
+
+    suspend fun refreshCalls() {
         val res = apiClient.fetchCalls()
         if (res.ok && res.data != null) calls = res.data
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Phone Call Assistant", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-        UltronInfoCard("Important Android Limitation") {
+    LaunchedEffect(Unit) { refreshCalls() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Phone Call Assistant", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+            OutlinedButton(onClick = { scope.launch { refreshCalls() } }) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Refresh", fontSize = 11.sp)
+            }
+        }
+
+        UltronInfoCard("Step 1: Enable Call Screening (Missed-Call Logging)") {
             Text(
-                "Android CallScreeningService cannot answer SIM calls or play audio greetings. " +
-                    "Use carrier conditional call forwarding (*61* / *62* / *67*) to your voicemail or a cloud telephony number for the greeting. ULTRON never secretly records calls.",
-                color = UltronMuted,
+                if (isScreeningHeld) "Status: ACTIVE — ULTRON can log incoming calls when consented."
+                else "Status: NOT ENABLED — Tap below to grant Android Call Screening role.",
+                color = if (isScreeningHeld) UltronGreen else UltronOrange,
                 fontSize = 12.sp
             )
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(6.dp))
+            if (!isScreeningHeld && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && roleManager != null) {
+                Button(onClick = {
+                    val intent = roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING)
+                    roleLauncher.launch(intent)
+                }) {
+                    Text("Set as Call Screening App", fontSize = 12.sp)
+                }
+            }
+            if (statusMsg.isNotBlank()) {
+                Text(statusMsg, color = UltronSky, fontSize = 11.sp)
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(
                     checked = consent,
@@ -384,8 +971,34 @@ private fun CallsScreen(authStore: DeviceAuthStore, apiClient: UltronApiClient) 
                 Text("Allow consented missed-call logging", color = Color.White, fontSize = 12.sp)
             }
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(calls) { c ->
+
+        UltronInfoCard("Step 2: Auto-Answer Unanswered Calls (Important!)") {
+            Text(
+                "Android strictly blocks apps (including CallScreeningService) from answering SIM calls or speaking into a live cellular call.\n\n" +
+                    "To make ULTRON greet callers when you don't pick up and take a voice message, forward unanswered calls from your SIM to a voicemail/Twilio number wired to:\n" +
+                    "${authStore.serverUrl}/api/calls/voicemail-webhook",
+                color = UltronMuted,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Carrier forwarding dial codes (India):\n" +
+                    "• Unanswered: *61*<number>#\n" +
+                    "• Busy: *67*<number>#\n" +
+                    "• Unreachable: *62*<number>#\n" +
+                    "• Cancel all: ##002#",
+                color = UltronSky,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp
+            )
+        }
+
+        if (calls.isEmpty()) {
+            UltronInfoCard("Call & Voicemail Log") {
+                Text("No missed calls or voicemails logged yet.", color = UltronMuted, fontSize = 12.sp)
+            }
+        } else {
+            calls.forEach { c ->
                 UltronInfoCard(c.callerName ?: c.callerNumber) {
                     Text("${c.callType.uppercase()} • ${c.createdAt}", color = UltronSky, fontSize = 11.sp)
                     c.transcript?.let { Text(it, color = Color.White, fontSize = 12.sp) }
@@ -399,10 +1012,45 @@ private fun CallsScreen(authStore: DeviceAuthStore, apiClient: UltronApiClient) 
 private fun SettingsScreen(
     authStore: DeviceAuthStore,
     context: android.content.Context,
+    onTestVoice: () -> Unit,
     onUnpair: () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         Text("Settings & Privacy", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+        UltronInfoCard("Voice & Audio Check") {
+            Text(
+                "If ULTRON is silent, test voice output below and verify Media volume is turned up and Google Speech Services is enabled.",
+                color = UltronMuted,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onTestVoice) {
+                    Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Test Voice", fontSize = 12.sp)
+                }
+                OutlinedButton(onClick = {
+                    try {
+                        context.startActivity(Intent("com.android.settings.TTS_SETTINGS"))
+                    } catch (_: Exception) {
+                        context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                    }
+                }) {
+                    Text("TTS Settings", fontSize = 12.sp)
+                }
+            }
+        }
+        UltronInfoCard("Connection") {
+            Text("Server: ${authStore.serverUrl}", color = Color.White, fontSize = 12.sp)
+            Text("Device: ${authStore.deviceName}", color = UltronSky, fontSize = 12.sp)
+            Text("ID: ${authStore.deviceId ?: "Not paired"}", color = UltronMuted, fontSize = 11.sp)
+        }
         UltronInfoCard("Realme / ColorOS Battery Guidance") {
             Text(
                 "To keep ULTRON voice & heartbeat reliable on Realme 12+, set Battery Usage to 'Unrestricted' and lock ULTRON in Recent Apps if desired.",

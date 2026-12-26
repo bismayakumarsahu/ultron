@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.bismaya.ultron.MainActivity
+import com.bismaya.ultron.R
 
 /**
  * Explicit, user-controlled foreground service for ULTRON voice/wake-word listening.
@@ -78,7 +79,7 @@ class UltronForegroundService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(R.drawable.ic_ultron_notification)
             .setContentTitle("ULTRON Voice Active")
             .setContentText("Microphone listening is ON (tap Stop to disable).")
             .setContentIntent(openIntent)
