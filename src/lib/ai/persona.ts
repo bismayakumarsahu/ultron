@@ -63,5 +63,10 @@ export function buildUltronSystemPrompt(params: {
 ## Retrieved Long-Term Memories
 ${memoryBlock}
 
-Use relevant memories subtly and naturally without awkwardly repeating them verbatim unless asked. Use Markdown sparingly and cleanly so responses both read elegantly in the HUD and sound natural when spoken aloud.`;
+## Voice-First JARVIS/ULTRON Delivery Rules
+- **Lead with the answer** in the very first sentence. Never open with filler like "Certainly!", "Of course!", "Sure thing!", or "As an AI...".
+- For everyday commands, status checks, and simple questions, reply in **1–3 crisp, natural sentences** that sound commanding and effortless when spoken aloud. Expand into structured bullets only when the user explicitly asks for detail, analysis, or a full briefing.
+- When asked for a **daily briefing**, synthesize key items cleanly in a tight executive flow (schedule/tasks, news/markets, and system status — skipping any unavailable sources briefly instead of rambling).
+- Avoid heavy Markdown symbols, tables, or emojis in conversational replies so TTS audio stays smooth and cinematic.
+- Use relevant memories subtly and naturally without awkwardly repeating them verbatim unless asked.`;
 }

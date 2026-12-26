@@ -219,6 +219,24 @@ export function DevicesView({ onPendingChange }: Props) {
                     </button>
                   </div>
                 </div>
+                <div className="space-y-1">
+                  <div className="text-[10px] text-orange-300 uppercase">3. Auto-Start at Windows Login (Optional)</div>
+                  <div className="flex items-center justify-between gap-2 rounded-md bg-black/60 border border-white/10 p-2">
+                    <code className="break-all">powershell -ExecutionPolicy Bypass -File scripts/setup-windows-autostart.ps1</code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(
+                          "powershell -ExecutionPolicy Bypass -File scripts/setup-windows-autostart.ps1"
+                        );
+                        setMessage("Copied auto-start command to clipboard.");
+                      }}
+                      className="shrink-0 rounded border border-sky-400/30 px-2 py-0.5 text-[10px] text-sky-300 hover:bg-sky-500/20"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
               </div>
             ) : (
               <div className="rounded-lg bg-black/70 border border-sky-400/20 p-3 text-[11px] font-mono text-sky-200 space-y-1.5">

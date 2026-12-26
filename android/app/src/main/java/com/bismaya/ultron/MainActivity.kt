@@ -103,13 +103,16 @@ private fun UltronApp(
 
     var coreState by remember { mutableStateOf(CoreState.IDLE) }
     var audioLevel by remember { mutableStateOf(0f) }
+    var handsFreeMode by remember { mutableStateOf(false) }
     var liveTranscript by remember { mutableStateOf("") }
     var lastReply by remember { mutableStateOf("") }
     var voiceFeedback by remember { mutableStateOf("") }
     var conversationId by remember { mutableStateOf<String?>(null) }
     val messages = remember { mutableStateListOf<Pair<String, String>>() }
 
-    fun speakOut(text: String) {
+    lateinit var toggleVoiceCommand: () -> Unit
+
+    fun speakOut(text: String, allowAutoRelisten: Boolean = true) {
         if (text.isBlank()) {
             coreState = CoreState.IDLE
             return
@@ -126,6 +129,14 @@ private fun UltronApp(
                 onDone = {
                     audioLevel = 0f
                     coreState = CoreState.IDLE
+                    if (allowAutoRelisten && handsFreeMode) {
+                        scope.launch {
+                            delay(450L)
+                            if (handsFreeMode && coreState == CoreState.IDLE) {
+                                toggleVoiceCommand()
+                            }
+                        }
+                    }
                 },
                 onError = { err ->
                     voiceFeedback = err
@@ -137,19 +148,92 @@ private fun UltronApp(
     fun sendToUltron(prompt: String, speakReply: Boolean = true) {
         val clean = prompt.trim()
         if (clean.isEmpty()) return
+        val lower = clean.lowercase()
         voiceFeedback = ""
         messages.add("user" to clean)
 
-        // Handle direct phone app-launch / URL / dialer commands locally on Android
-        // (avoids unnecessary cloud "Google account not connected" or "laptop bridge off" errors)
+        // Voice exit command for hands-free mode
+        if (lower in setOf("stop listening", "exit hands free", "cancel", "go to sleep", "standby")) {
+            handsFreeMode = false
+            val bye = "Standing by."
+            lastReply = bye
+            messages.add("assistant" to bye)
+            if (speakReply) speakOut(bye, allowAutoRelisten = false) else coreState = CoreState.IDLE
+            return
+        }
+
+        // 1. Handle direct phone app-launch / URL / dialer commands locally on Android
         val localResult = tryHandleLocalPhoneCommand(context, clean)
         if (localResult != null) {
             lastReply = localResult
             messages.add("assistant" to localResult)
             if (speakReply) {
-                speakOut(localResult)
+                speakOut(localResult, allowAutoRelisten = false)
             } else {
                 coreState = CoreState.IDLE
+            }
+            return
+        }
+
+        // 2. Handle cross-device Phone -> PC voice commands
+        val pcIntent = parseRemotePcCommand(lower)
+        if (pcIntent != null) {
+            coreState = CoreState.THINKING
+            scope.launch {
+                val devRes = apiClient.fetchDevices()
+                val winDevice = devRes.data?.firstOrNull { it.platform == "windows" && it.status != "revoked" }
+                val reply = if (winDevice == null) {
+                    "No paired Windows laptop found. Pair your PC in Device Manager first."
+                } else if (pcIntent.action == "status") {
+                    val bat = winDevice.batteryPercent?.let { "battery at $it percent" } ?: "battery unknown"
+                    val ram = winDevice.memoryPercent?.let { "RAM usage at $it percent" } ?: "RAM unknown"
+                    "${winDevice.name} is ${winDevice.status}. $bat, $ram."
+                } else {
+                    val cmdRes = apiClient.sendCommand(
+                        targetDeviceId = winDevice.id,
+                        actionType = pcIntent.action,
+                        summary = "${pcIntent.summary} on ${winDevice.name}",
+                        params = pcIntent.payload
+                    )
+                    if (cmdRes.ok) {
+                        cmdRes.data ?: "Command sent to ${winDevice.name}."
+                    } else {
+                        cmdRes.error ?: "Failed to send command to ${winDevice.name}."
+                    }
+                }
+                lastReply = reply
+                messages.add("assistant" to reply)
+                if (speakReply) speakOut(reply) else coreState = CoreState.IDLE
+            }
+            return
+        }
+
+        // 3. Proactive Daily Briefing shortcut
+        if (lower.contains("daily briefing") || lower.contains("morning briefing") || lower.contains("my briefing")) {
+            coreState = CoreState.THINKING
+            scope.launch {
+                val phoneSt = DeviceStatusHelper.readStatus(context)
+                val devRes = apiClient.fetchDevices()
+                val win = devRes.data?.firstOrNull { it.platform == "windows" && it.status != "revoked" }
+                val pcNote = if (win != null) {
+                    "Paired PC ${win.name} is ${win.status} (battery ${win.batteryPercent ?: "unknown"}%, RAM ${win.memoryPercent ?: "unknown"}%)."
+                } else {
+                    "No paired PC currently online."
+                }
+                val briefingPrompt =
+                    "Give me a tight, executive spoken daily briefing (3-5 crisp sentences, no markdown). " +
+                        "Include my tasks, today's top tech news, and schedule if Google is connected. " +
+                        "Live device context: Phone battery ${phoneSt.batteryPercent}% (${phoneSt.networkType}). $pcNote"
+                val res = apiClient.sendChat(briefingPrompt, conversationId)
+                val reply = if (res.ok && res.data != null) {
+                    conversationId = res.data.first
+                    res.data.second
+                } else {
+                    res.error ?: "Unable to fetch daily briefing right now."
+                }
+                lastReply = reply
+                messages.add("assistant" to reply)
+                if (speakReply) speakOut(reply) else coreState = CoreState.IDLE
             }
             return
         }
@@ -183,51 +267,47 @@ private fun UltronApp(
         }
     }
 
-    fun toggleVoiceCommand() {
+    toggleVoiceCommand = {
         if (coreState == CoreState.LISTENING) {
             voiceEngine.stopListening()
             audioLevel = 0f
             coreState = CoreState.IDLE
-            return
-        }
-        if (coreState == CoreState.SPEAKING) {
+        } else if (coreState == CoreState.SPEAKING) {
             voiceEngine.stopSpeaking()
             audioLevel = 0f
             coreState = CoreState.IDLE
-            return
-        }
+        } else {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                voiceFeedback = "Please allow Microphone permission to talk to ULTRON."
+                onRequestMicPermission()
+            } else {
+                voiceFeedback = ""
+                liveTranscript = "Listening..."
+                coreState = CoreState.LISTENING
 
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            voiceFeedback = "Please allow Microphone permission to talk to ULTRON."
-            onRequestMicPermission()
-            return
-        }
-
-        voiceFeedback = ""
-        liveTranscript = "Listening..."
-        coreState = CoreState.LISTENING
-
-        voiceEngine.startListening(
-            onPartial = { partial ->
-                liveTranscript = partial
-            },
-            onFinal = { spokenText ->
-                liveTranscript = spokenText
-                sendToUltron(spokenText, speakReply = true)
-            },
-            onError = { err ->
-                audioLevel = 0f
-                voiceFeedback = err
-                coreState = CoreState.IDLE
-            },
-            onRms = { level ->
-                audioLevel = level
+                voiceEngine.startListening(
+                    onPartial = { partial ->
+                        liveTranscript = partial
+                    },
+                    onFinal = { spokenText ->
+                        liveTranscript = spokenText
+                        sendToUltron(spokenText, speakReply = true)
+                    },
+                    onError = { err ->
+                        audioLevel = 0f
+                        voiceFeedback = err
+                        coreState = CoreState.IDLE
+                    },
+                    onRms = { level ->
+                        audioLevel = level
+                    }
+                )
             }
-        )
+        }
     }
 
     if (!paired) {
@@ -367,19 +447,30 @@ private fun UltronApp(
                     apiClient = apiClient,
                     coreState = coreState,
                     audioLevel = audioLevel,
+                    handsFreeMode = handsFreeMode,
                     liveTranscript = liveTranscript,
                     lastReply = lastReply,
                     voiceFeedback = voiceFeedback,
                     onToggleVoice = { toggleVoiceCommand() },
+                    onToggleHandsFree = {
+                        handsFreeMode = !handsFreeMode
+                        if (handsFreeMode && coreState == CoreState.IDLE) {
+                            toggleVoiceCommand()
+                        } else if (!handsFreeMode && coreState == CoreState.LISTENING) {
+                            voiceEngine.stopListening()
+                            audioLevel = 0f
+                            coreState = CoreState.IDLE
+                        }
+                    },
                     onStopSpeaking = {
                         voiceEngine.stopSpeaking()
                         audioLevel = 0f
                         coreState = CoreState.IDLE
                     },
-                    onReplayReply = { if (lastReply.isNotBlank()) speakOut(lastReply) },
+                    onReplayReply = { if (lastReply.isNotBlank()) speakOut(lastReply, allowAutoRelisten = false) },
                     onTestVoice = {
                         voiceFeedback = ""
-                        speakOut("Hello Bismaya, ULTRON voice systems are online and working.")
+                        speakOut("Hello Bismaya, ULTRON voice systems are online and working.", allowAutoRelisten = false)
                     },
                     onSendPrompt = { text -> sendToUltron(text, speakReply = true) }
                 )
@@ -530,10 +621,12 @@ private fun HomeScreen(
     apiClient: UltronApiClient,
     coreState: CoreState,
     audioLevel: Float,
+    handsFreeMode: Boolean,
     liveTranscript: String,
     lastReply: String,
     voiceFeedback: String,
     onToggleVoice: () -> Unit,
+    onToggleHandsFree: () -> Unit,
     onStopSpeaking: () -> Unit,
     onReplayReply: () -> Unit,
     onTestVoice: () -> Unit,
@@ -547,10 +640,11 @@ private fun HomeScreen(
     var prompt by remember { mutableStateOf("") }
 
     val quickCommands = listOf(
-        "What is on my schedule?",
-        "Give me today's news",
-        "Check my tasks",
-        "Say hello"
+        "Give me my daily briefing",
+        "Check my laptop status",
+        "Lock my PC",
+        "Open VS Code on my laptop",
+        "Open YouTube"
     )
 
     Column(
@@ -639,25 +733,43 @@ private fun HomeScreen(
             }
         }
 
-        // Background voice service toggle
-        OutlinedButton(
-            onClick = {
-                val intent = Intent(context, UltronForegroundService::class.java)
-                if (voiceServiceActive) {
-                    intent.action = UltronForegroundService.ACTION_STOP
-                    context.startService(intent)
-                    voiceServiceActive = false
-                } else {
-                    context.startForegroundService(intent)
-                    voiceServiceActive = true
-                }
-            },
+        // Hands-Free continuous mode & Background voice service toggles
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                if (voiceServiceActive) "Stop Background Mic Indicator" else "Start Background Mic Indicator",
-                fontSize = 12.sp
-            )
+            OutlinedButton(
+                onClick = onToggleHandsFree,
+                modifier = Modifier.weight(1f),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = if (handsFreeMode) UltronSky.copy(alpha = 0.2f) else Color.Transparent
+                )
+            ) {
+                Text(
+                    if (handsFreeMode) "Hands-Free: ON" else "Hands-Free: OFF",
+                    fontSize = 11.sp,
+                    color = if (handsFreeMode) UltronSky else Color.White
+                )
+            }
+            OutlinedButton(
+                onClick = {
+                    val intent = Intent(context, UltronForegroundService::class.java)
+                    if (voiceServiceActive) {
+                        intent.action = UltronForegroundService.ACTION_STOP
+                        context.startService(intent)
+                        voiceServiceActive = false
+                    } else {
+                        context.startForegroundService(intent)
+                        voiceServiceActive = true
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    if (voiceServiceActive) "BG Mic: ON" else "BG Mic: OFF",
+                    fontSize = 11.sp
+                )
+            }
         }
 
         // Quick command input
@@ -1212,4 +1324,55 @@ private fun tryHandleLocalPhoneCommand(context: android.content.Context, raw: St
     }
 
     return null
+}
+
+private data class RemotePcIntent(
+    val action: String,
+    val summary: String,
+    val payload: JSONObject = JSONObject()
+)
+
+private fun parseRemotePcCommand(lower: String): RemotePcIntent? {
+    val mentionsPc = lower.contains("laptop") || lower.contains(" pc") || lower.endsWith("pc") || lower.contains("computer")
+    if (!mentionsPc) return null
+
+    return when {
+        lower.contains("status") || lower.contains("battery") || lower.contains("ram") || lower.contains("online") ->
+            RemotePcIntent("status", "Check status")
+
+        lower.contains("lock") ->
+            RemotePcIntent("lock_screen", "Lock screen")
+
+        lower.contains("sleep") ->
+            RemotePcIntent("sleep_device", "Sleep")
+
+        lower.contains("restart") || lower.contains("reboot") ->
+            RemotePcIntent("restart_device", "Restart")
+
+        lower.contains("shut down") || lower.contains("shutdown") ->
+            RemotePcIntent("shutdown_device", "Shut down")
+
+        lower.contains("vs code") || lower.contains("vscode") ->
+            RemotePcIntent("open_app", "Open VS Code", JSONObject().put("target", "vscode"))
+
+        lower.contains("chrome") ->
+            RemotePcIntent("open_app", "Open Chrome", JSONObject().put("target", "chrome"))
+
+        lower.contains("edge") ->
+            RemotePcIntent("open_app", "Open Edge", JSONObject().put("target", "edge"))
+
+        lower.contains("notepad") ->
+            RemotePcIntent("open_app", "Open Notepad", JSONObject().put("target", "notepad"))
+
+        lower.contains("calculator") || lower.contains("calc") ->
+            RemotePcIntent("open_app", "Open Calculator", JSONObject().put("target", "calculator"))
+
+        lower.contains("explorer") || lower.contains("files") ->
+            RemotePcIntent("open_app", "Open Explorer", JSONObject().put("target", "explorer"))
+
+        lower.contains("settings") ->
+            RemotePcIntent("open_app", "Open Settings", JSONObject().put("target", "settings"))
+
+        else -> null
+    }
 }
