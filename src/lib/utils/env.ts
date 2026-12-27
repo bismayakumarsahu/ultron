@@ -29,6 +29,19 @@ export const serverEnv = {
   get geminiFallbackModel() {
     return process.env.GEMINI_FALLBACK_MODEL?.trim() || "gemini-flash-lite-latest";
   },
+  get groqApiKey() {
+    return process.env.GROQ_API_KEY?.trim() || "";
+  },
+  get groqModel() {
+    return process.env.GROQ_MODEL?.trim() || "llama-3.3-70b-versatile";
+  },
+  get groqFallbackModel() {
+    return process.env.GROQ_FALLBACK_MODEL?.trim() || "llama-3.1-8b-instant";
+  },
+  get aiPrimaryProvider(): "gemini" | "groq" {
+    const raw = process.env.AI_PRIMARY_PROVIDER?.trim().toLowerCase();
+    return raw === "groq" ? "groq" : "gemini";
+  },
   get supabaseUrl() {
     return process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || "";
   },
@@ -121,6 +134,17 @@ export function buildIntegrationStatuses(googleConnectedEmail: string | null): I
         ? `Primary model ${serverEnv.geminiModel} (fallback: ${serverEnv.geminiFallbackModel})`
         : "Missing GEMINI_API_KEY in .env.local",
       requiredEnv: ["GEMINI_API_KEY"],
+    },
+    {
+      id: "groq",
+      label: "Groq AI Brain (Fallback / Fast Provider)",
+      configured: Boolean(serverEnv.groqApiKey),
+      connected: Boolean(serverEnv.groqApiKey),
+      mode: serverEnv.groqApiKey ? serverEnv.groqModel : "unconfigured",
+      detail: serverEnv.groqApiKey
+        ? `Model ${serverEnv.groqModel} (fallback: ${serverEnv.groqFallbackModel})${serverEnv.aiPrimaryProvider === "groq" ? " — active primary" : " — active fallback"}`
+        : "Optional: add GROQ_API_KEY for fast Llama models & multi-provider failover",
+      requiredEnv: ["GROQ_API_KEY"],
     },
     {
       id: "elevenlabs",

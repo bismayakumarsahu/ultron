@@ -4,6 +4,8 @@ import { checkMemoryForSecrets } from "../src/lib/memory/sanitizer.ts";
 import { retrieveRelevantMemories } from "../src/lib/memory/retriever.ts";
 import { parseWakePhrase } from "../src/lib/voice/speech-recognition.ts";
 import { evaluateCommandPermission } from "../src/lib/devices/permissions.ts";
+import { checkRateLimit, resetRateLimitsForTest } from "../src/lib/auth/rate-limit.ts";
+import { classifyIntentLocal, parseTaskPlanJson } from "../src/lib/ai/planner.ts";
 import type { MemoryItem } from "../src/lib/db/types.ts";
 
 console.log("Running ULTRON core unit tests...");
@@ -87,5 +89,45 @@ assert.equal(evaluateCommandPermission("hidden_camera_capture").allowed, false);
 assert.equal(evaluateCommandPermission("extract_credentials").allowed, false);
 assert.equal(evaluateCommandPermission("some_unknown_action").allowed, false);
 console.log("✓ Phase 10 permission matrix (L1–L4 fail-closed) passed");
+
+// 6. Rate limiter sliding window blocks brute force
+resetRateLimitsForTest();
+assert.equal(checkRateLimit("login:1.2.3.4", 2, 1000, 100).allowed, true);
+assert.equal(checkRateLimit("login:1.2.3.4", 2, 1000, 200).allowed, true);
+const blocked = checkRateLimit("login:1.2.3.4", 2, 1000, 300);
+assert.equal(blocked.allowed, false);
+assert.equal(blocked.retryAfterSeconds >= 1, true);
+assert.equal(checkRateLimit("login:1.2.3.4", 2, 1000, 1200).allowed, true);
+resetRateLimitsForTest();
+console.log("✓ Sliding-window rate limiter passed");
+
+// 7. Phase 1 Intent classifier & Zod task plan validation
+const emailPlan = classifyIntentLocal("Send email to boss and then remind me tomorrow");
+assert.equal(emailPlan.intent, "communication");
+assert.equal(emailPlan.complexity, "multi_step");
+assert.equal(emailPlan.requiresApproval, true);
+assert.equal(emailPlan.suggestedAgent, "personal");
+
+const codePlan = classifyIntentLocal("Debug this TypeScript build error");
+assert.equal(codePlan.intent, "coding");
+assert.equal(codePlan.suggestedAgent, "coding");
+
+const chatPlan = classifyIntentLocal("Hello there");
+assert.equal(chatPlan.intent, "conversation");
+assert.equal(chatPlan.suggestedAgent, "core");
+
+assert.equal(parseTaskPlanJson("not valid json"), null);
+assert.equal(parseTaskPlanJson('{"intent":"invalid"}'), null);
+const validPlan = parseTaskPlanJson(
+  JSON.stringify({
+    intent: "research",
+    complexity: "simple",
+    suggestedAgent: "research",
+    steps: ["Search recent AI benchmarks"],
+    requiresApproval: false,
+  })
+);
+assert.equal(validPlan?.intent, "research");
+console.log("✓ Phase 1 intent classifier & plan validator passed");
 
 console.log("\nAll ULTRON core unit tests PASSED.");

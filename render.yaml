@@ -43,6 +43,16 @@ services:
       - key: GEMINI_FALLBACK_MODEL
         value: gemini-flash-lite-latest
 
+      # Secondary AI Brain (Groq — fast Llama models & multi-provider failover)
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: llama-3.3-70b-versatile
+      - key: GROQ_FALLBACK_MODEL
+        value: llama-3.1-8b-instant
+      - key: AI_PRIMARY_PROVIDER
+        value: gemini
+
       # Persistent Database (Supabase PostgreSQL — required on Render)
       - key: NEXT_PUBLIC_SUPABASE_URL
         sync: false

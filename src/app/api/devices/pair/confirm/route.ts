@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { createDeviceToken } from "@/lib/auth/session";
+import { checkRateLimit, extractClientKey } from "@/lib/auth/rate-limit";
 import {
   consumePairingCode,
   createDevice,
@@ -22,6 +23,14 @@ const PairConfirmSchema = z.object({
  */
 export async function POST(req: Request) {
   try {
+    const rate = checkRateLimit(extractClientKey(req, "pair_confirm"), 10, 10 * 60 * 1000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { ok: false, error: `Too many pairing attempts. Try again in ${rate.retryAfterSeconds}s.` },
+        { status: 429, headers: { "Retry-After": String(rate.retryAfterSeconds) } }
+      );
+    }
+
     const parsed = PairConfirmSchema.safeParse(await req.json());
     if (!parsed.success) {
       return NextResponse.json({ ok: false, error: parsed.error.message }, { status: 400 });

@@ -3,6 +3,7 @@ import {
   createCallEvent,
   createDeviceNotification,
 } from "@/lib/devices/repository";
+import { timingSafeEqualString } from "@/lib/auth/crypto";
 import { DEFAULT_OWNER_ID } from "@/lib/auth/session";
 
 const GREETING_TEXT =
@@ -17,16 +18,20 @@ const GREETING_TEXT =
  * to a Twilio number pointing at this endpoint, callers hear your exact greeting,
  * leave a voicemail, and ULTRON saves the transcript & notifies you.
  *
- * Optional security env var: ULTRON_CALL_WEBHOOK_SECRET
+ * Required security env var: ULTRON_CALL_WEBHOOK_SECRET (fail-closed if unset)
  */
 export async function POST(req: Request) {
   const secret = process.env.ULTRON_CALL_WEBHOOK_SECRET?.trim();
-  if (secret) {
-    const url = new URL(req.url);
-    const provided = url.searchParams.get("token") || req.headers.get("x-ultron-webhook-token") || "";
-    if (provided !== secret) {
-      return NextResponse.json({ ok: false, error: "Invalid webhook token." }, { status: 401 });
-    }
+  if (!secret) {
+    return NextResponse.json(
+      { ok: false, error: "Voicemail webhook is disabled until ULTRON_CALL_WEBHOOK_SECRET is configured." },
+      { status: 503 }
+    );
+  }
+  const url = new URL(req.url);
+  const provided = url.searchParams.get("token") || req.headers.get("x-ultron-webhook-token") || "";
+  if (!provided || !timingSafeEqualString(provided, secret)) {
+    return NextResponse.json({ ok: false, error: "Invalid webhook token." }, { status: 401 });
   }
 
   const contentType = req.headers.get("content-type") || "";

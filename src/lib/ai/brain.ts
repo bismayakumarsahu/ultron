@@ -1,6 +1,10 @@
-import type { Content } from "@google/genai";
-import { getGeminiClient } from "@/lib/ai/gemini";
 import { buildUltronSystemPrompt } from "@/lib/ai/persona";
+import { classifyIntentLocal, type TaskPlan } from "@/lib/ai/planner";
+import {
+  generateWithRouter,
+  hasAnyConfiguredAiProvider,
+} from "@/lib/ai/providers/router";
+import type { AiMessage, AiToolSchema } from "@/lib/ai/providers/types";
 import {
   addMessage,
   createConversation,
@@ -13,7 +17,6 @@ import { retrieveRelevantMemories } from "@/lib/memory/retriever";
 import { getConnectedGoogleEmail } from "@/lib/integrations/google-oauth";
 import { ULTRON_TOOL_DECLARATIONS } from "@/lib/tools/registry";
 import { executeUltronTool } from "@/lib/tools/executor";
-import { serverEnv } from "@/lib/utils/env";
 import type { PendingAction, ToolTrace } from "@/lib/db/types";
 
 export interface BrainReply {
@@ -23,6 +26,26 @@ export interface BrainReply {
   pendingActions: PendingAction[];
   recalledMemories: Array<{ id: string; title: string; category: string }>;
   modelUsed: string;
+  providerUsed?: "gemini" | "groq" | "none";
+  plan?: TaskPlan;
+}
+
+function normalizeToolDeclarations(): AiToolSchema[] {
+  return ULTRON_TOOL_DECLARATIONS.map((decl) => {
+    const rawParams = decl.parameters as unknown as {
+      properties?: Record<string, unknown>;
+      required?: string[];
+    };
+    return {
+      name: decl.name ?? "unknown",
+      description: decl.description ?? "",
+      parameters: {
+        type: "object",
+        properties: rawParams?.properties ?? {},
+        required: rawParams?.required,
+      },
+    };
+  });
 }
 
 export async function runUltronBrain(params: {
@@ -36,6 +59,7 @@ export async function runUltronBrain(params: {
   const recalled = retrieveRelevantMemories(allMemories, message, 8);
   const googleEmail = await getConnectedGoogleEmail(ownerId);
   const storageMode = getActiveStorageMode();
+  const plan = classifyIntentLocal(message);
 
   let conversationId = params.conversationId;
   if (!conversationId) {
@@ -51,11 +75,10 @@ export async function runUltronBrain(params: {
     memory_ids: recalled.map((m) => m.id),
   });
 
-  const gemini = getGeminiClient();
-  if (!gemini) {
+  if (!hasAnyConfiguredAiProvider()) {
     const honestMsg =
-      `I am online, ${settings.owner_name}, though my Gemini neural core is currently unpowered. ` +
-      `Add your \`GEMINI_API_KEY\` to \`.env.local\` and restart the server to enable full reasoning, tool calling, and conversation. ` +
+      `I am online, ${settings.owner_name}, though no AI provider is currently configured. ` +
+      `Add your \`GEMINI_API_KEY\` or \`GROQ_API_KEY\` to \`.env.local\` and restart the server to enable full reasoning, tool calling, and conversation. ` +
       `In the meantime, your Tasks, Memory, Stocks, Tech News, and Settings modules remain fully operational.`;
 
     await addMessage(ownerId, {
@@ -72,6 +95,8 @@ export async function runUltronBrain(params: {
       pendingActions: [],
       recalledMemories: recalled.map((m) => ({ id: m.id, title: m.title, category: m.category })),
       modelUsed: "unconfigured",
+      providerUsed: "none",
+      plan,
     };
   }
 
@@ -83,56 +108,48 @@ export async function runUltronBrain(params: {
     nowIso: new Date().toISOString(),
   });
 
-  const contents: Content[] = history.slice(-14).map((msg) => ({
-    role: msg.role === "assistant" ? "model" : "user",
-    parts: [{ text: msg.content }],
+  const aiMessages: AiMessage[] = history.slice(-14).map((msg) => ({
+    role: msg.role === "assistant" ? "assistant" : "user",
+    content: msg.content,
   }));
-  contents.push({ role: "user", parts: [{ text: message }] });
+  aiMessages.push({ role: "user", content: message });
 
+  const toolSchemas = normalizeToolDeclarations();
   const toolTraces: ToolTrace[] = [];
   const pendingActions: PendingAction[] = [];
-  let modelUsed = serverEnv.geminiModel;
+  let modelUsed = "unconfigured";
+  let providerUsed: "gemini" | "groq" | "none" = "none";
   let finalText = "";
 
-  const runGenerate = async (targetModel: string, currentContents: Content[]) => {
-    return gemini.models.generateContent({
-      model: targetModel,
-      contents: currentContents,
-      config: {
-        systemInstruction,
-        temperature: 0.65,
-        tools: [{ functionDeclarations: ULTRON_TOOL_DECLARATIONS }],
-      },
-    });
-  };
-
   for (let step = 0; step < 4; step++) {
-    let response;
-    try {
-      response = await runGenerate(modelUsed, contents);
-    } catch (err) {
-      if (modelUsed !== serverEnv.geminiFallbackModel && serverEnv.geminiFallbackModel) {
-        modelUsed = serverEnv.geminiFallbackModel;
-        response = await runGenerate(modelUsed, contents);
-      } else {
-        throw err;
-      }
-    }
+    const response = await generateWithRouter({
+      systemInstruction,
+      messages: aiMessages,
+      tools: toolSchemas,
+      temperature: 0.65,
+    });
 
-    const calls = response.functionCalls ?? [];
-    if (!calls.length) {
-      finalText = response.text?.trim() || "I processed your request, though Gemini returned no text response.";
+    modelUsed = response.model;
+    providerUsed = response.provider;
+
+    if (!response.toolCalls.length) {
+      finalText =
+        response.text.trim() ||
+        "I processed your request, though the AI model returned no text response.";
       break;
     }
 
-    // Add model function-call turn
-    const modelParts = response.candidates?.[0]?.content?.parts ?? [];
-    contents.push({ role: "model", parts: modelParts });
+    aiMessages.push({
+      role: "assistant",
+      content: response.text || undefined,
+      toolCalls: response.toolCalls,
+      rawParts: response.rawParts,
+    });
 
-    const responseParts = [];
-    for (const call of calls) {
-      const fnName = call.name ?? "unknown";
-      const fnArgs = (call.args ?? {}) as Record<string, unknown>;
+    const toolResponses = [];
+    for (const call of response.toolCalls) {
+      const fnName = call.name || "unknown";
+      const fnArgs = call.args ?? {};
       const result = await executeUltronTool(ownerId, fnName, fnArgs);
 
       toolTraces.push({
@@ -147,21 +164,23 @@ export async function runUltronBrain(params: {
         pendingActions.push(result.pendingAction);
       }
 
-      responseParts.push({
-        functionResponse: {
-          name: fnName,
-          response: {
-            ok: result.ok,
-            status: result.status,
-            summary: result.summary,
-            data: result.data ?? null,
-            error: result.error ?? null,
-          },
+      toolResponses.push({
+        id: call.id,
+        name: fnName,
+        response: {
+          ok: result.ok,
+          status: result.status,
+          summary: result.summary,
+          data: result.data ?? null,
+          error: result.error ?? null,
         },
       });
     }
 
-    contents.push({ role: "user", parts: responseParts });
+    aiMessages.push({
+      role: "tool",
+      toolResponses,
+    });
   }
 
   if (!finalText) {
@@ -186,5 +205,7 @@ export async function runUltronBrain(params: {
     pendingActions,
     recalledMemories: recalled.map((m) => ({ id: m.id, title: m.title, category: m.category })),
     modelUsed,
+    providerUsed,
+    plan,
   };
 }
